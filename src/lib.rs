@@ -65,6 +65,7 @@ pub struct LanescapeBrowserHost {
 
 const FENCE_TOKEN: &str = "display-fence";
 const LOADING_TOKEN: &str = "loading-state";
+const DELETE_TOKEN: &str = "delete-profile";
 /// Fences outstanding across the host.
 const FENCE_LIMIT: usize = 64;
 /// How long an IME request waits for its renderer, past the 2 seconds it has to start.
@@ -845,6 +846,7 @@ impl Host {
                         clipboard::TOKEN,
                         menu::TOKEN,
                         recording::TOKEN,
+                        DELETE_TOKEN,
                     ] {
                         if tokens.iter().any(|t| t == token) && !self.capabilities.contains(&token)
                         {
@@ -899,6 +901,9 @@ impl Host {
                 return None;
             }
             "profile.delete" => {
+                if !self.capabilities.contains(&DELETE_TOKEN) {
+                    return Some(Err("delete-profile capability not negotiated".into()));
+                }
                 let profile = match identifier(&p["profile"]) {
                     Ok(profile) => profile,
                     Err(e) => return Some(Err(e)),

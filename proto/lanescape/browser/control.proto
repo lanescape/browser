@@ -44,7 +44,8 @@ message TabOperation {
   uint64 tab = 1; Action action = 2; string url = 3; uint32 width = 4; uint32 height = 5; uint64 viewer = 6;
 }
 message ReleaseProfile { string profile = 1; }
-// Deletes a named profile's stored data: no later tab, restored or new, reaches it again.
+// Deletes a named profile's stored data: no later tab, restored or new, reaches it again. Needs the
+// `delete-profile` capability.
 message DeleteProfile { string profile = 1; }
 message Popup {Tab tab=1;uint64 opener=2;}
 message DialogReply {uint64 tab=1;uint64 request=2;bool accept=3;string text=4;}

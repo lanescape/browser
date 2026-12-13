@@ -29,6 +29,7 @@ pub const CLIPBOARD: &str = "clipboard";
 pub const FENCE: &str = "display-fence";
 pub const LOADING: &str = "loading-state";
 pub const RECORDING: &str = "recording";
+pub const DELETE: &str = "delete-profile";
 
 /// Serves each path's page on every interface, so `127.0.0.1` and `localhost` are two sites.
 pub struct Pages {

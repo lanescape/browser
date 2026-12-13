@@ -398,7 +398,7 @@ fn an_unnamed_profile_goes_with_its_last_tab() {
 /// writes there late, and later hosts remove it.
 #[test]
 fn a_deleted_profile_starts_again_empty() {
-    let mut c = Client::start(&[DEVTOOLS]);
+    let mut c = Client::start(&[]);
     let pages = Pages::serve(&[("/", PAGE)]);
     let url = pages.url("/");
     let delete = |profile: &str| {
@@ -415,6 +415,13 @@ fn a_deleted_profile_starts_again_empty() {
         );
         (cdp, found)
     };
+    // Only a client that negotiated it deletes.
+    assert_eq!(c.initialize(&[DEVTOOLS]).capabilities, [DEVTOOLS]);
+    c.refused(delete("work"), "delete-profile capability not negotiated");
+    assert_eq!(
+        c.initialize(&[DEVTOOLS, DELETE]).capabilities,
+        [DEVTOOLS, DELETE]
+    );
     let work = c.tab("work", &url).tab;
     let (mut cdp, _) = opened(&mut c, work);
     cdp.eval("localStorage.who = 'work'");
@@ -497,13 +504,13 @@ fn a_deleted_profile_starts_again_empty() {
 /// A deleted profile's saved tabs never come back, even one whose forget never reached the disk.
 #[test]
 fn a_deleted_profiles_saved_tabs_stay_gone() {
-    let mut c = Client::start(&[LOADING]);
+    let mut c = Client::start(&[LOADING, DELETE]);
     let pages = Pages::serve(&[("/", PAGE)]);
     let url = pages.url("/");
     let tab = c.tab("work", &url).tab;
     c.loaded(tab, &url);
     // Shutting down saves it.
-    c.restart(&[LOADING]);
+    c.restart(&[LOADING, DELETE]);
     let saved = c.root.join("tabs").join(format!("{tab}.json"));
     let kept = std::fs::read(&saved).unwrap();
     c.loaded(tab, &url);
@@ -525,7 +532,7 @@ fn a_deleted_profiles_saved_tabs_stay_gone() {
     };
     put_back();
     c.relaunch();
-    c.initialize(&[LOADING]);
+    c.initialize(&[LOADING, DELETE]);
     assert!(c.tabs().is_empty());
     assert!(!saved.exists());
 
@@ -539,7 +546,7 @@ fn a_deleted_profiles_saved_tabs_stay_gone() {
     // Answered once startup has looked at the saved tabs.
     c.request(request::Command::Version(Empty {}));
     std::fs::set_permissions(&generation, std::fs::Permissions::from_mode(0o600)).unwrap();
-    c.initialize(&[LOADING]);
+    c.initialize(&[LOADING, DELETE]);
     assert!(c.tabs().is_empty());
 }
 
