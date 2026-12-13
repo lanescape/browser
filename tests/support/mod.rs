@@ -92,7 +92,7 @@ pub struct Client {
     next: u64,
     pub root: std::path::PathBuf,
     pub events: Vec<event::Event>,
-    responses: Vec<Response>,
+    pub responses: Vec<Response>,
 }
 impl Client {
     pub fn start(capabilities: &[&str]) -> Self {
@@ -171,7 +171,8 @@ impl Client {
         let _ = self.child.wait();
         self.relaunch();
     }
-    fn relaunch(&mut self) {
+    /// Starts another host on the same data directory, which has not been initialized.
+    pub fn relaunch(&mut self) {
         self.child = Self::spawn(&self.root, &["--rendering=cpu"]);
         self.events.clear();
         self.responses.clear();

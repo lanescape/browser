@@ -71,6 +71,7 @@ pub fn read(input: &mut impl Read) -> io::Result<Option<Value>> {
             json!({"profile":p.profile,"private":p.private,"url":if p.url.is_empty(){"about:blank".into()}else{p.url},"width":if p.width==0{1280}else{p.width},"height":if p.height==0{800}else{p.height}}),
         ),
         Command::ReleaseProfile(p) => ("profile.release", json!({"profile":p.profile})),
+        Command::DeleteProfile(p) => ("profile.delete", json!({"profile":p.profile})),
         Command::OpenDevtools(p) => ("devtools.open", json!({"tab":p.tab})),
         Command::StartRecording(p) => ("recording.start", json!({"tab":p.tab})),
         Command::StopRecording(p) => ("recording.stop", json!({"tab":p.tab})),
@@ -572,6 +573,14 @@ mod native_wire_tests {
                 }),
                 82,
                 "profile.release",
+                ("profile", json!("p")),
+            ),
+            (
+                Command::DeleteProfile(control::DeleteProfile {
+                    profile: "p".into(),
+                }),
+                202,
+                "profile.delete",
                 ("profile", json!("p")),
             ),
             (

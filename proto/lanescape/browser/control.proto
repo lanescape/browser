@@ -30,6 +30,7 @@ message Request {
     DisplayFence display_fence = 22;
     StartRecording start_recording = 23;
     StopRecording stop_recording = 24;
+    DeleteProfile delete_profile = 25;
   }
 }
 // The first Initialize restores the tabs a previous host saved, or with discard_saved_tabs removes
@@ -43,6 +44,8 @@ message TabOperation {
   uint64 tab = 1; Action action = 2; string url = 3; uint32 width = 4; uint32 height = 5; uint64 viewer = 6;
 }
 message ReleaseProfile { string profile = 1; }
+// Deletes a named profile's stored data: no later tab, restored or new, reaches it again.
+message DeleteProfile { string profile = 1; }
 message Popup {Tab tab=1;uint64 opener=2;}
 message DialogReply {uint64 tab=1;uint64 request=2;bool accept=3;string text=4;}
 message Dialog {uint64 tab=1;uint64 request=2;int32 kind=3;string message=4;string default_text=5;}

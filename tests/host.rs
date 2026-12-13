@@ -394,6 +394,155 @@ fn an_unnamed_profile_goes_with_its_last_tab() {
     }
 }
 
+/// Deleting a named profile leaves its storage where no later tab reaches it, even as Chromium
+/// writes there late, and later hosts remove it.
+#[test]
+fn a_deleted_profile_starts_again_empty() {
+    let mut c = Client::start(&[DEVTOOLS]);
+    let pages = Pages::serve(&[("/", PAGE)]);
+    let url = pages.url("/");
+    let delete = |profile: &str| {
+        request::Command::DeleteProfile(DeleteProfile {
+            profile: profile.into(),
+        })
+    };
+    let opened = |c: &mut Client, tab: u64| {
+        c.loaded(tab, &url);
+        let mut cdp = c.devtools(tab);
+        let found = (
+            cdp.eval("localStorage.who ?? null"),
+            cdp.eval("document.cookie"),
+        );
+        (cdp, found)
+    };
+    let work = c.tab("work", &url).tab;
+    let (mut cdp, _) = opened(&mut c, work);
+    cdp.eval("localStorage.who = 'work'");
+    cdp.eval("new Promise(r => { document.cookie = 'who=work; max-age=3600'; r() })");
+    drop(cdp);
+    let keep = c.tab("keep", &url).tab;
+    let (mut cdp, _) = opened(&mut c, keep);
+    cdp.eval("localStorage.who = 'keep'");
+    drop(cdp);
+    c.refused(delete("work"), "close profile tabs");
+    c.refused(
+        delete("~0123456789abcdef0123456789abcdef"),
+        "invalid identifier",
+    );
+    closed(&mut c, work);
+    let old = c.root.join("profile-776f726b");
+    assert!(old.is_dir(), "{old:?}");
+
+    // A tab asked for right behind the deletion is answered after it, and starts empty.
+    let deleting = c.send(delete("work"));
+    let creating = c.send(request::Command::CreateTab(CreateTab {
+        profile: "work".into(),
+        url: url.clone(),
+        width: 400,
+        height: 300,
+        ..Default::default()
+    }));
+    let response::Result::Tab(fresh) = c.response(creating) else {
+        panic!("CreateTab failed")
+    };
+    assert!(
+        c.responses.iter().any(|r| r.id == deleting),
+        "DeleteProfile answered first"
+    );
+    assert!(matches!(c.response(deleting), response::Result::Ok(_)));
+    let (mut cdp, found) = opened(&mut c, fresh.tab);
+    assert_eq!(found, (json!(null), json!("")));
+    cdp.eval("localStorage.who = 'fresh'");
+    drop(cdp);
+    assert!(c.root.join("profile-776f726b.1").is_dir());
+    let (_, found) = {
+        let tab = c.tab("keep", &url).tab;
+        opened(&mut c, tab)
+    };
+    assert_eq!(found.0, json!("keep"), "another profile keeps its storage");
+    // Deleting one with no storage, or none at all yet, succeeds, and a tab asked for behind it
+    // is answered after it even when it is refused.
+    let deleting = c.send(delete("never"));
+    let creating = c.send(request::Command::CreateTab(CreateTab {
+        profile: "never".into(),
+        url: url.clone(),
+        width: 9000,
+        height: 300,
+        ..Default::default()
+    }));
+    assert!(matches!(c.response(creating), response::Result::Error(_)));
+    assert!(
+        c.responses.iter().any(|r| r.id == deleting),
+        "DeleteProfile answered first"
+    );
+    assert!(matches!(c.response(deleting), response::Result::Ok(_)));
+
+    // Chromium can still write the old storage after the deletion answers, as its cache's index
+    // can: what it writes there reaches no tab, and a later host removes it before it restores
+    // anything.
+    c.stop();
+    std::fs::create_dir_all(old.join("Cache")).unwrap();
+    std::fs::write(old.join("Cache").join("late"), b"late").unwrap();
+    c.relaunch();
+    c.initialize(&[DEVTOOLS]);
+    assert!(!old.exists(), "{old:?}");
+    let (_, found) = opened(&mut c, fresh.tab);
+    assert_eq!(
+        found.0,
+        json!("fresh"),
+        "the restored tab keeps the new storage"
+    );
+}
+
+/// A deleted profile's saved tabs never come back, even one whose forget never reached the disk.
+#[test]
+fn a_deleted_profiles_saved_tabs_stay_gone() {
+    let mut c = Client::start(&[LOADING]);
+    let pages = Pages::serve(&[("/", PAGE)]);
+    let url = pages.url("/");
+    let tab = c.tab("work", &url).tab;
+    c.loaded(tab, &url);
+    // Shutting down saves it.
+    c.restart(&[LOADING]);
+    let saved = c.root.join("tabs").join(format!("{tab}.json"));
+    let kept = std::fs::read(&saved).unwrap();
+    c.loaded(tab, &url);
+    closed(&mut c, tab);
+    c.ok(request::Command::DeleteProfile(DeleteProfile {
+        profile: "work".into(),
+    }));
+    c.stop();
+    let put_back = || {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&saved)
+            .and_then(|mut f| f.write_all(&kept))
+            .unwrap();
+    };
+    put_back();
+    c.relaunch();
+    c.initialize(&[LOADING]);
+    assert!(c.tabs().is_empty());
+    assert!(!saved.exists());
+
+    // Nor when the profile's generation can't be read as the host starts, only once it restores.
+    c.stop();
+    put_back();
+    let generation = c.root.join("generations").join("776f726b");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&generation, std::fs::Permissions::from_mode(0o000)).unwrap();
+    c.relaunch();
+    // Answered once startup has looked at the saved tabs.
+    c.request(request::Command::Version(Empty {}));
+    std::fs::set_permissions(&generation, std::fs::Permissions::from_mode(0o600)).unwrap();
+    c.initialize(&[LOADING]);
+    assert!(c.tabs().is_empty());
+}
+
 const FORM: &str = "<!doctype html><body><input id=i></body>";
 
 fn closed(c: &mut Client, tab: u64) {

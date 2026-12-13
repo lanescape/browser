@@ -1,6 +1,6 @@
 # Lanescape browser
 
-Lanescape browser runs browser tabs on a server and streams their display using RFB 3.8. One host manages multiple named profiles, each with its own persistent cookies and site storage. A tab can instead open in a new unnamed profile, which only its popups share and which is removed when its last tab closes. The control channel uses Protocol Buffers.
+Lanescape browser runs browser tabs on a server and streams their display using RFB 3.8. One host manages multiple named profiles, each with its own persistent cookies and site storage. Deleting a named profile leaves its storage where no later tab reaches it, and removes it as far as Chromium has stopped writing there. A tab can instead open in a new unnamed profile, which only its popups share and which is removed when its last tab closes. The control channel uses Protocol Buffers.
 
 ## Interfaces
 
