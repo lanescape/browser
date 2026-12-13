@@ -65,6 +65,7 @@ pub struct LanescapeBrowserHost {
 
 const FENCE_TOKEN: &str = "display-fence";
 const LOADING_TOKEN: &str = "loading-state";
+const DELETE_TOKEN: &str = "delete-profile";
 /// Fences outstanding across the host.
 const FENCE_LIMIT: usize = 64;
 /// How long an IME request waits for its renderer, past the 2 seconds it has to start.
@@ -206,6 +207,8 @@ struct Host {
     releasing: HashMap<i64, (Vec<Option<Value>>, String)>,
     /// CreateTab requests for a context being released, run once it is.
     after_release: Vec<(Option<Value>, Value)>,
+    /// DeleteProfile requests by their release's request: who awaits each, and its profile.
+    deleting: HashMap<i64, (Option<Value>, String)>,
     fences: HashMap<i64, PendingFence>,
     /// Dialogs by request ID, with their tab.
     dialogs: HashMap<u64, u64>,
@@ -254,13 +257,22 @@ fn identifier(v: &Value) -> Result<String, String> {
     Ok(s.into())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A named profile's directory.
-fn profile_name(profile: &str) -> String {
-    format!("profile-{}", hex(profile.as_bytes()))
+/// A named profile's directory now: its current generation's (`saved::generation`).
+fn profile_name(root: &std::path::Path, profile: &str) -> Result<String, String> {
+    let name = hex(profile.as_bytes());
+    let generation = saved::generation(root, &name).map_err(|e| e.to_string())?;
+    Ok(saved::directory(&name, generation))
+}
+
+/// A named profile context's first generation's directory, where tabs saved before generations
+/// were.
+fn context_directory_zero(context: &str) -> String {
+    let name = context.strip_prefix("profile-").unwrap_or(context);
+    saved::directory(&hex(name.as_bytes()), 0)
 }
 
 /// The profile a context belongs to, as the wire names it: a named profile's name, or `~` and the
@@ -569,25 +581,20 @@ impl Host {
                     let path = self.root.join(context);
                     saved::after_forgets(move || remove_profile_directory(path));
                 }
-                if let Some((waiting, _)) = self.releasing.remove(&request) {
-                    for id in waiting {
-                        Self::respond(
-                            id,
-                            if p["released"] == true {
-                                Ok(json!({}))
-                            } else {
-                                Err("close profile tabs before release".into())
-                            },
-                        );
-                    }
-                    // Requests that arrived during a ReleaseProfile, in order. An unnamed
-                    // profile's release (request zero) held none of them up.
-                    for (id, params) in std::mem::take(&mut self.after_release) {
-                        if let Some(result) = self.create_tab(&id, &params) {
-                            Self::respond(id, result);
-                        }
-                    }
+                let released = p["released"] == true;
+                if let Some((id, profile)) = self.deleting.remove(&request) {
+                    // Chromium has let go of the profile: the deletion commits before tabs waiting
+                    // for the profile are created.
+                    Self::respond(
+                        id,
+                        if released {
+                            self.delete_profile(&profile)
+                        } else {
+                            Err("close profile tabs before deleting".into())
+                        },
+                    );
                 }
+                self.released(request, released);
             }
             "title" => {
                 event(json!({"method":"tab.title","params":{"tab":tab,"title":p["title"]}}));
@@ -839,6 +846,7 @@ impl Host {
                         clipboard::TOKEN,
                         menu::TOKEN,
                         recording::TOKEN,
+                        DELETE_TOKEN,
                     ] {
                         if tokens.iter().any(|t| t == token) && !self.capabilities.contains(&token)
                         {
@@ -889,6 +897,33 @@ impl Host {
                 let request = self.next_request();
                 self.releasing
                     .insert(request, (vec![id.clone()], context.clone()));
+                post(json!({"op":"release_context","context":context,"request":request}));
+                return None;
+            }
+            "profile.delete" => {
+                if !self.capabilities.contains(&DELETE_TOKEN) {
+                    return Some(Err("delete-profile capability not negotiated".into()));
+                }
+                let profile = match identifier(&p["profile"]) {
+                    Ok(profile) => profile,
+                    Err(e) => return Some(Err(e)),
+                };
+                // Until restoring is over, a saved tab of the profile may still come back.
+                if self.saved.is_some() || self.restoring > 0 {
+                    return Some(Err("initialize before deleting a profile".into()));
+                }
+                let context = format!("profile-{profile}");
+                if self.tabs.values().any(|t| t.context == context)
+                    || self.creating.values().any(|c| c.context == context)
+                {
+                    return Some(Err("close profile tabs before deleting".into()));
+                }
+                // A release of its own, whatever else is releasing it: this one commits the
+                // deletion before tabs waiting for the profile are created.
+                let request = self.next_request();
+                self.releasing
+                    .insert(request, (Vec::new(), context.clone()));
+                self.deleting.insert(request, (id.clone(), profile));
                 post(json!({"op":"release_context","context":context,"request":request}));
                 return None;
             }
@@ -1123,10 +1158,23 @@ impl Host {
                 }
             };
             let directory = match context.strip_prefix("profile-") {
-                Some(name) => profile_name(name),
-                None => context.clone(),
+                Some(name) => profile_name(&self.root, name),
+                None => Ok(context.clone()),
             };
-            let Ok(path) = self.profile_directory(&directory, false) else {
+            // A tab of a named profile deleted since it was saved is of a retired generation: it
+            // never comes back. Checked against the directory it would restore into, as startup's
+            // check may not have read the generation.
+            if let Ok(directory) = &directory
+                && context.starts_with("profile-")
+                && tab["directory"]
+                    .as_str()
+                    .unwrap_or(&context_directory_zero(&context))
+                    != directory
+            {
+                saved::forget(id);
+                continue;
+            }
+            let Ok(path) = directory.and_then(|d| self.profile_directory(&d, false)) else {
                 self.deferred.insert(context);
                 continue;
             };
@@ -1196,8 +1244,61 @@ impl Host {
         Ok(path)
     }
 
+    /// A release under way has ended: those awaiting it hear how, and the CreateTab requests that
+    /// arrived meanwhile run, in order. An unnamed profile's release (request zero) held none up.
+    fn released(&mut self, request: i64, released: bool) {
+        let Some((waiting, _)) = self.releasing.remove(&request) else {
+            return;
+        };
+        for id in waiting {
+            Self::respond(
+                id,
+                if released {
+                    Ok(json!({}))
+                } else {
+                    Err("close profile tabs before release".into())
+                },
+            );
+        }
+        for (id, params) in std::mem::take(&mut self.after_release) {
+            if let Some(result) = self.create_tab(&id, &params) {
+                Self::respond(id, result);
+            }
+        }
+    }
+
+    /// Deletes released named profile `profile`'s stored data (specs/0002-control.md, Profiles):
+    /// it moves to a new generation, whose directory no writer of the old one knows, and its
+    /// saved tabs, which name the old one, never come back (`saved::open`). The old directory is
+    /// removed now, and again, with whatever Chromium wrote there since, when a later host starts.
+    fn delete_profile(&mut self, profile: &str) -> Result<Value, String> {
+        let name = hex(profile.as_bytes());
+        let generation = saved::generation(&self.root, &name).map_err(|e| e.to_string())?;
+        saved::retire(&self.root, &name, generation)
+            .map_err(|e| format!("can't record the profile's deletion: {e}"))?;
+        remove_profile_directory(self.root.join(saved::directory(&name, generation)));
+        // Its saved tabs this host didn't restore are gone with it: its session storage no
+        // longer waits for them.
+        let context = format!("profile-{profile}");
+        if self.deferred.remove(&context) {
+            post(json!({"op":"sweep_again","context":context}));
+        }
+        Ok(json!({}))
+    }
+
     fn create_tab(&mut self, id: &Option<Value>, p: &Value) -> Option<Result<Value, String>> {
         let result = (|| -> Result<bool, String> {
+            // Its profile's context is being destroyed, or its storage deleted. Reusing it now
+            // would leave this tab's WebContents on a context about to go, or in storage about to
+            // be left behind, so this waits, unchecked, and runs after.
+            if let Some(profile) = p["profile"].as_str().filter(|p| !p.is_empty())
+                && self
+                    .releasing
+                    .values()
+                    .any(|(_, c)| c.strip_prefix("profile-") == Some(profile))
+            {
+                return Ok(false);
+            }
             if self.tabs.len() + self.creating.len() >= 128 {
                 return Err("tab limit reached".into());
             }
@@ -1217,13 +1318,8 @@ impl Host {
                 (context, path)
             } else {
                 let profile = identifier(&p["profile"])?;
-                let path = self.profile_directory(&profile_name(&profile), false)?;
                 let context = format!("profile-{profile}");
-                // Its context is being destroyed. Reusing it now would leave this tab's
-                // WebContents on a context about to go, so this waits and runs after.
-                if self.releasing.values().any(|(_, c)| *c == context) {
-                    return Ok(false);
-                }
+                let path = self.profile_directory(&profile_name(&self.root, &profile)?, false)?;
                 (context, path)
             };
             let request = self.next_request();
@@ -1408,6 +1504,7 @@ fn control_loop(rx: mpsc::Receiver<Value>, tx: SyncSender<Value>, startup: &Star
         gpu_status: HashMap::new(),
         releasing: HashMap::new(),
         after_release: Vec::new(),
+        deleting: HashMap::new(),
         fences: HashMap::new(),
         dialogs: HashMap::new(),
         next_request: 0,

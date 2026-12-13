@@ -107,6 +107,59 @@ pub fn lock(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// A named profile's storage generation, by the hex of its name: the one its tabs use, until
+/// DeleteProfile retires it for the next. Missing is the first, 0.
+pub fn generation(root: &Path, profile: &str) -> io::Result<u64> {
+    match read_small(&root.join("generations").join(profile))? {
+        // Exactly as written: digits alone.
+        Some(n) => n
+            .parse::<u64>()
+            .ok()
+            .filter(|g| *n == g.to_string())
+            .ok_or_else(|| io::Error::other("a profile generation is unreadable")),
+        None => Ok(0),
+    }
+}
+
+/// Moves a named profile, by the hex of its name, to its next generation, durably.
+pub fn retire(root: &Path, profile: &str, generation: u64) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = root.join("generations");
+    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    write_atomic(&dir.join(profile), (generation + 1).to_string().as_bytes())?;
+    sync(root)
+}
+
+/// Whether a saved tab is of its profile as it is now: a named profile's tab saved before the
+/// profile was deleted is of a generation since retired. A tab saved before generations named its
+/// directory is of the first. One whose generation can't be read is kept, as the profile is.
+fn current(root: &Path, tab: &Value) -> bool {
+    let Some(name) = tab["context"]
+        .as_str()
+        .and_then(|c| c.strip_prefix("profile-"))
+    else {
+        return true;
+    };
+    let profile = crate::hex(name.as_bytes());
+    let Ok(generation) = self::generation(root, &profile) else {
+        return true;
+    };
+    tab["directory"]
+        .as_str()
+        .map_or(generation == 0, |d| d == directory(&profile, generation))
+}
+
+/// A named profile's storage directory, by the hex of its name, in `generation`.
+pub fn directory(profile: &str, generation: u64) -> String {
+    match generation {
+        0 => format!("profile-{profile}"),
+        g => format!("profile-{profile}.{g}"),
+    }
+}
+
 fn is_hex32(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -265,7 +318,8 @@ pub fn open(root: &Path) -> io::Result<Saved> {
         let tab = match id_of(&entry) {
             Some(id) => read(&entry.path(), id)?,
             None => None,
-        };
+        }
+        .filter(|tab| current(root, tab));
         match tab {
             Some(tab) => tabs.push(serde_json::json!({"tab":tab["tab"],"context":tab["context"]})),
             None => discard(&entry),
@@ -289,6 +343,35 @@ pub fn open(root: &Path) -> io::Result<Saved> {
             && let Err(e) = fs::remove_dir_all(entry.path())
         {
             eprintln!("lanescape-browser: can't remove {name:?}: {e}");
+        }
+        // A deleted generation of a named profile: whatever Chromium was still writing there when
+        // it was deleted has stopped with the host that wrote it.
+        if let Some((profile, generation)) =
+            name.strip_prefix("profile-")
+                .and_then(|rest| match rest.split_once('.') {
+                    Some((profile, g)) => g
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|n| *g == n.to_string())
+                        .map(|n| (profile, n)),
+                    None => Some((rest, 0)),
+                })
+            && !profile.is_empty()
+            && profile.len() % 2 == 0
+            && profile
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && entry.file_type()?.is_dir()
+        {
+            match self::generation(root, profile) {
+                Ok(current) if generation < current => {
+                    if let Err(e) = fs::remove_dir_all(entry.path()) {
+                        eprintln!("lanescape-browser: can't remove {name:?}: {e}");
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("lanescape-browser: can't read {name:?}'s generation: {e}"),
+            }
         }
     }
     Ok(Saved {

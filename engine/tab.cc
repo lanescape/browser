@@ -435,6 +435,11 @@ void Tab::Save() {
   }
   SendEvent("tab_state", base::DictValue()
                              .Set("context", context_)
+                             // Which of its profile's storage generations it is in.
+                             .Set("directory", contents_->GetBrowserContext()
+                                                   ->GetPath()
+                                                   .BaseName()
+                                                   .value())
                              .Set("session_storage",
                                   controller.GetDefaultSessionStorageNamespace()->id())
                              .Set("width", size_.width())

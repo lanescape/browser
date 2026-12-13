@@ -29,6 +29,7 @@ pub const CLIPBOARD: &str = "clipboard";
 pub const FENCE: &str = "display-fence";
 pub const LOADING: &str = "loading-state";
 pub const RECORDING: &str = "recording";
+pub const DELETE: &str = "delete-profile";
 
 /// Serves each path's page on every interface, so `127.0.0.1` and `localhost` are two sites.
 pub struct Pages {
@@ -92,7 +93,7 @@ pub struct Client {
     next: u64,
     pub root: std::path::PathBuf,
     pub events: Vec<event::Event>,
-    responses: Vec<Response>,
+    pub responses: Vec<Response>,
 }
 impl Client {
     pub fn start(capabilities: &[&str]) -> Self {
@@ -171,7 +172,8 @@ impl Client {
         let _ = self.child.wait();
         self.relaunch();
     }
-    fn relaunch(&mut self) {
+    /// Starts another host on the same data directory, which has not been initialized.
+    pub fn relaunch(&mut self) {
         self.child = Self::spawn(&self.root, &["--rendering=cpu"]);
         self.events.clear();
         self.responses.clear();

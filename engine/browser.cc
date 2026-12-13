@@ -739,6 +739,15 @@ void BrowserMainParts::HandleCommand(const std::string& json) {
     }
     return;
   }
+  if (*op == "sweep_again") {
+    // A deleted profile's saved tabs are gone: its next load sweeps like any other's.
+    const std::string* key = command->FindString("context");
+    CHECK(key);
+    if (keep_session_storage_) {
+      keep_session_storage_->erase(*key);
+    }
+    return;
+  }
   if (*op == "scavenge_context") {
     // Only the context the host was told of: one released since may have been replaced.
     const std::string* key = command->FindString("context");
