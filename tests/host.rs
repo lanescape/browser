@@ -663,6 +663,78 @@ fn an_oversized_popup_fits_the_display_limits() {
     viewer.expect(4000, 4000, [20, 120, 200]);
 }
 
+/// A navigation that never commits says how it ended, and not where it was going.
+#[test]
+fn a_navigation_that_never_commits_says_how_it_ended() {
+    use std::io::{BufRead, BufReader};
+    let pages = Pages::serve(&[("/", PAGE), ("/next", PAGE)]);
+    // A server that answers `/empty` with a 204 and nothing else at all: a navigation to it stays in
+    // flight until something ends it. Each request it reads is reported, so the test acts only once
+    // one is in flight.
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    let held_url = format!("http://127.0.0.1:{port}/held");
+    let (asked, requests) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for socket in held.incoming().flatten() {
+            let asked = asked.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(&socket);
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                    if line.starts_with("GET /empty ") {
+                        let mut socket = &socket;
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                        return;
+                    }
+                    let _ = asked.send(());
+                }
+                // Held open, unanswered, until the browser lets go.
+                let _ = std::io::copy(&mut reader, &mut std::io::sink());
+            });
+        }
+    });
+    let mut c = Client::start(&[]);
+    let tab = c.tab("one", &pages.url("/")).tab;
+    c.loaded(tab, &pages.url("/"));
+    let navigate = |c: &mut Client, url: &str| {
+        c.ok(request::Command::TabOperation(TabOperation {
+            tab,
+            action: tab_operation::Action::Navigate as i32,
+            url: url.into(),
+            ..Default::default()
+        }));
+    };
+    let failed = |c: &mut Client| match c
+        .event(|e| matches!(e, event::Event::NavigationFailed(f) if f.tab == tab))
+    {
+        event::Event::NavigationFailed(f) => f,
+        _ => unreachable!(),
+    };
+
+    navigate(&mut c, &held_url);
+    requests.recv_timeout(PATIENCE).unwrap();
+    c.action(tab, tab_operation::Action::Stop, 0);
+    let stopped = failed(&mut c);
+    assert_eq!(stopped.reason, navigation_failed::Reason::Cancelled as i32);
+    assert_eq!(stopped.net_error, -3, "ERR_ABORTED");
+
+    navigate(&mut c, &held_url);
+    requests.recv_timeout(PATIENCE).unwrap();
+    c.navigate(tab, &pages.url("/next"));
+    assert_eq!(
+        failed(&mut c).reason,
+        navigation_failed::Reason::Replaced as i32
+    );
+
+    // Ended by its own response: a 204 leaves the page where it was.
+    navigate(&mut c, &format!("http://127.0.0.1:{port}/empty"));
+    let empty = failed(&mut c);
+    assert_eq!(empty.reason, navigation_failed::Reason::Unspecified as i32);
+    assert_eq!(empty.net_error, -3, "ERR_ABORTED");
+}
+
 /// Tabs load only web pages.
 #[test]
 fn tabs_load_only_web_pages() {

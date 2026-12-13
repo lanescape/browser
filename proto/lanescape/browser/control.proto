@@ -60,11 +60,27 @@ message Error { string message = 1; }
 message Response { uint64 id = 1; oneof result { Status status = 2; Tab tab = 3; Tabs tabs = 4; Empty ok = 5; Error error = 6; Version version = 7; DevTools devtools = 8; ClipboardRepresentation clipboard_transfer = 9; ClipboardChunk clipboard_chunk = 10; DisplayFenced display_fenced = 11; Recording recording = 12; } }
 message LoadingState {uint64 tab=1; bool is_loading=2; bool can_go_back=3; bool can_go_forward=4;}
 message Loaded {uint64 tab=1; string url=2; int32 http_status=3;}
+// A main-frame navigation to another document that started and ended without committing one, other
+// than one that became a download or ended with its tab: the tab still shows what it did. `net_error` is Chromium's
+// net error code, 0 or negative (net/base/net_error_list.h). No URL, as a navigation that never
+// committed may hold one a page chose.
+message NavigationFailed {
+  enum Reason {
+    UNSPECIFIED = 0;   // Ended by its own response, as a 204 or 205 does.
+    REPLACED = 1;      // Another navigation of the tab took its place.
+    CANCELLED = 2;     // STOP, or its initiating document going away.
+    BLOCKED = 3;       // Stopped on its way: Chromium's or the engine's checks, such as a URL tabs
+                       // may not load or an unrequested 304, or a DevTools client failing its request.
+    reserved 4;        // Its tab closing, which Closed reports.
+    RENDERER_GONE = 5; // The renderer it needed ended.
+  }
+  uint64 tab = 1; int32 net_error = 2; Reason reason = 3;
+}
 message Navigation { uint64 tab = 1; string url = 2; }
 message Title { uint64 tab = 1; string title = 2; }
 message Viewer { uint64 tab = 1; uint64 viewer = 2; bool connected = 3; }
 message Closed { uint64 tab = 1; }
-message Event { oneof event { Navigation navigation = 1; Title title = 2; Viewer viewer = 3; Closed closed = 4; Dialog dialog = 5; Popup popup = 6; Loaded loaded = 7; LoadingState loading_state = 8; FileDialog file_dialog = 9; DownloadRequested download_requested = 10; DownloadUpdated download_updated = 11; ContextMenu context_menu = 12; InteractionClosed interaction_closed = 13; DevToolsClosed devtools_closed = 14; EditorState editor_state = 15; ClipboardCopied clipboard_copied = 16; ClipboardFinished clipboard_finished = 17; RecordingEnded recording_ended = 18; } }
+message Event { oneof event { Navigation navigation = 1; Title title = 2; Viewer viewer = 3; Closed closed = 4; Dialog dialog = 5; Popup popup = 6; Loaded loaded = 7; LoadingState loading_state = 8; FileDialog file_dialog = 9; DownloadRequested download_requested = 10; DownloadUpdated download_updated = 11; ContextMenu context_menu = 12; InteractionClosed interaction_closed = 13; DevToolsClosed devtools_closed = 14; EditorState editor_state = 15; ClipboardCopied clipboard_copied = 16; ClipboardFinished clipboard_finished = 17; RecordingEnded recording_ended = 18; NavigationFailed navigation_failed = 19; } }
 message Output { oneof body { Response response = 1; Event event = 2; } }
 
 // All file paths belong to the engine server, never the viewing client.

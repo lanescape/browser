@@ -252,6 +252,11 @@ fn output(v: Value) -> Option<control::Output> {
                 can_go_back: p["can_go_back"] == true,
                 can_go_forward: p["can_go_forward"] == true,
             }),
+            Some("tab.navigation_failed") => E::NavigationFailed(control::NavigationFailed {
+                tab: number(p, "tab"),
+                net_error: p["net_error"].as_i64().unwrap_or(0) as i32,
+                reason: p["reason"].as_i64().unwrap_or(0) as i32,
+            }),
             Some("tab.loaded") => E::Loaded(control::Loaded {
                 tab: number(p, "tab"),
                 url: string(p, "url"),
