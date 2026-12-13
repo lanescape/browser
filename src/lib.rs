@@ -449,7 +449,7 @@ impl Host {
         // A tab the host refused, as one whose ID it couldn't record, never existed for anyone.
         if matches!(
             name,
-            "title" | "navigation" | "loaded" | "loading_state" | "dialog"
+            "title" | "navigation" | "navigation_failed" | "loaded" | "loading_state" | "dialog"
         ) && !self.tabs.contains_key(&tab)
         {
             return;
@@ -594,6 +594,11 @@ impl Host {
             }
             "navigation" => {
                 event(json!({"method":"tab.navigation","params":{"tab":tab,"url":p["url"]}}));
+            }
+            "navigation_failed" => {
+                event(
+                    json!({"method":"tab.navigation_failed","params":{"tab":tab,"net_error":p["net_error"],"reason":p["reason"]}}),
+                );
             }
             "loaded" => {
                 if !self.sandbox_checked {

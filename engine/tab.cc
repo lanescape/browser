@@ -29,6 +29,7 @@
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_discard_reason.h"
 #include "content/public/browser/navigation_details.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_entry_restore_context.h"
@@ -39,6 +40,7 @@
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/restore_type.h"
 #include "content/public/browser/session_storage_namespace_handle.h"
+#include "net/http/http_response_headers.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/context_menu_params.h"
@@ -1595,7 +1597,56 @@ void Tab::DidFinishLoad(content::RenderFrameHost* render_frame_host,
                 .Set("http_status", entry ? entry->GetHttpStatusCode() : 0));
 }
 
+namespace {
+
+// NavigationFailed.Reason for how `handle` ended without committing.
+int FailureReason(content::NavigationHandle* handle) {
+  using R = content::NavigationDiscardReason;
+  // Chromium cancels a 204 or 205 internally, as it would a blocked URL; it ended by its response.
+  const net::HttpResponseHeaders* headers = handle->GetResponseHeaders();
+  if (headers && (headers->response_code() == 204 || headers->response_code() == 205)) {
+    return 0;
+  }
+  std::optional<R> reason = handle->GetNavigationDiscardReason();
+  if (!reason) {
+    return 0;
+  }
+  switch (*reason) {
+    case R::kNewReloadNavigation:
+    case R::kNewHistoryNavigation:
+    case R::kNewOtherNavigationBrowserInitiated:
+    case R::kNewOtherNavigationRendererInitiated:
+    case R::kNewDuplicateNavigation:
+    case R::kCommittedNavigation:
+      return 1;
+    case R::kExplicitCancellation:
+      return 2;
+    case R::kInternalCancellation:
+      return 3;
+    case R::kRenderProcessGone:
+    case R::kRenderFrameHostDestruction:
+    case R::kFailedSecurityCheck:
+      return 5;
+    // The tab closing, which its observer no longer hears; and one that never started.
+    case R::kWillRemoveFrame:
+    case R::kNeverStarted:
+      return 0;
+  }
+  return 0;
+}
+
+}  // namespace
+
 void Tab::DidFinishNavigation(content::NavigationHandle* handle) {
+  // A navigation that never committed sends neither Navigation nor Loaded; say how it ended.
+  if (handle->IsInPrimaryMainFrame() && !handle->HasCommitted() &&
+      !handle->IsSameDocument() && !handle->IsDownload()) {
+    SendEvent("navigation_failed",
+              base::DictValue()
+                  .Set("net_error", handle->GetNetErrorCode())
+                  .Set("reason",
+                       FailureReason(handle)));
+  }
   if (handle->HasCommitted() && !handle->IsSameDocument()) {
     if (handle->IsInPrimaryMainFrame()) {
       SendEvent("frame_gone", base::DictValue());
